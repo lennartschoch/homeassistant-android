@@ -71,6 +71,7 @@
     <ID>InjectDispatcher:TLSHelper.kt:TLSHelper$IO</ID>
     <ID>InjectDispatcher:UrlUtil.kt:IO</ID>
     <ID>InstanceOfCheckForException:SensorUpdater.kt:SensorUpdater$e is IntegrationException</ID>
+    <ID>LargeClass:IntegrationRepositoryImpl.kt:IntegrationRepositoryImpl : IntegrationRepository</ID>
     <ID>LargeClass:WebSocketCoreImpl.kt:WebSocketCoreImpl : WebSocketListenerWebSocketCore</ID>
     <ID>LongMethod:AssistViewModelBase.kt:AssistViewModelBase$protected fun runAssistPipelineInternal</ID>
     <ID>LongMethod:DatabaseMigration.kt:Migration16to17$override suspend fun migrate</ID>
