@@ -1,0 +1,152 @@
+name: Fork release
+
+# A fork release is cut from the fork tree, never from an upstream tag:
+#
+#   python3 .github/scripts/fork_release.py cut --push
+#
+# That command tags `fork-v<base>-fork.<n>` and pushes it. This workflow builds the minimal (FOSS)
+# phone app for arm64-v8a only, signs it with the fork key and attaches it to one GitHub release.
+# Wear OS, Automotive and the full (Firebase) flavor are not built: the fork has no Firebase project,
+# and notifications reach the phone through UnifiedPush (ntfy) instead. See FORK.md.
+
+on: # yamllint disable-line rule:truthy
+  push:
+    tags:
+      - "fork-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing fork tag to build (e.g. fork-v2026.11.2-fork.1)"
+        required: true
+        type: string
+
+concurrency:
+  group: fork-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  SOURCE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  UPSTREAM_REPOSITORY: home-assistant/android
+  ABI: arm64-v8a
+
+jobs:
+  android:
+    name: Android APK (minimal, arm64-v8a)
+    runs-on: ubuntu-latest
+    if: github.repository != 'home-assistant/android'
+    timeout-minutes: 90
+    permissions:
+      contents: write # To create, upload assets to and publish the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the fork release
+        shell: bash
+        run: python3 .github/scripts/fork_release.py env --tag "$SOURCE_TAG" >>"$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-build-env
+        with:
+          mock-google-services: "true"
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+
+      # The fork has no Lokalise access. Upstream attaches the translations of each release as
+      # strings.zip, so take those of the base release. The English source strings stay the ones of
+      # this tree, because the fork adds strings that upstream does not have; those show in English.
+      - name: Take the translations of the upstream base release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/upstream-strings"
+          mkdir -p "$dir"
+          gh release download "$FORK_BASE_VERSION" --repo "$UPSTREAM_REPOSITORY" \
+            --pattern strings.zip --pattern locales_config.xml --dir "$dir"
+          unzip -o "$dir/strings.zip" 'common/src/main/res/values-*/strings.xml' -d .
+          cp "$dir/locales_config.xml" app/src/main/res/xml/locales_config.xml
+          git status --short
+
+      # The release key is stable across releases, so an installed APK accepts the next one.
+      - name: Inflate the release keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in FORK_KEYSTORE_BASE64 FORK_KEYSTORE_PASSWORD FORK_KEY_ALIAS FORK_KEY_PASSWORD; do
+            if [[ -z "$(printenv "SECRET_$name" || true)" ]]; then
+              echo "::error::$name is not set. A release without a stable key cannot be updated."
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE" | base64 --decode >"$RUNNER_TEMP/fork-release.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/fork-release.keystore" >>"$GITHUB_ENV"
+        # The passwords are only checked for presence here; they reach Gradle in the build step.
+        env:
+          KEYSTORE: ${{ secrets.FORK_KEYSTORE_BASE64 }}
+          SECRET_FORK_KEYSTORE_BASE64: ${{ secrets.FORK_KEYSTORE_BASE64 }}
+          SECRET_FORK_KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          SECRET_FORK_KEY_ALIAS: ${{ secrets.FORK_KEY_ALIAS }}
+          SECRET_FORK_KEY_PASSWORD: ${{ secrets.FORK_KEY_PASSWORD }}
+
+      # `-Pabis` limits the native libraries to one ABI (AndroidCommonConventionPlugin): every phone
+      # that runs the app in practice is arm64, and the other ABIs only make the APK larger.
+      - name: Build the release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.FORK_KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.FORK_KEY_ALIAS }}
+          KEYSTORE_ALIAS_PASSWORD: ${{ secrets.FORK_KEY_PASSWORD }}
+        run: |
+          export VERSION_CODE="$FORK_VERSION_CODE" VERSION_NAME="$FORK_VERSION"
+          ./gradlew :app:assembleMinimalRelease -Pabis="$ABI"
+
+      # A release that carries another ABI or the debug signature installs but is not what this
+      # workflow promises, so the artifact is checked rather than trusted.
+      - name: Check the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/minimal/release/app-minimal-release.apk
+          abis=$(unzip -Z1 "$apk" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u)
+          echo "ABIs: ${abis:-none}"
+          if [[ -n "$abis" && "$abis" != "$ABI" ]]; then
+            echo "::error::$apk contains native libraries for other ABIs: $abis"
+            exit 1
+          fi
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/certs.txt"; then
+            echo "::error::$apk is signed with a debug key"
+            exit 1
+          fi
+          if ! unzip -Z1 "$apk" | grep -q '^classes.*\.dex$'; then
+            echo "::error::$apk has no code"
+            exit 1
+          fi
+
+      - name: Create the release and publish the APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          apk="home-assistant-fork-${FORK_VERSION}-minimal-${ABI}.apk"
+          cp app/build/outputs/apk/minimal/release/app-minimal-release.apk "$apk"
+          sha256sum "$apk" | tee "$apk.sha256"
+
+          # Immutable releases lock their assets at publish time, so the release is a draft until
+          # the assets are attached. --clobber keeps a re-run idempotent.
+          if ! gh release view "$FORK_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            args=(release create "$FORK_TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag
+              --title "Home Assistant fork $FORK_VERSION" --generate-notes)
+            if [[ -n "${PREVIOUS_FORK_TAG:-}" ]]; then
+              args+=(--notes-start-tag "$PREVIOUS_FORK_TAG")
+            fi
+            gh "${args[@]}"
+          fi
+          gh release upload "$FORK_TAG" "$apk" "$apk.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$FORK_TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

@@ -18,7 +18,9 @@ private const val APPLICATION_ID = "io.homeassistant.companion.android"
  * if extensive overrides are required, it may indicate that the configuration should be moved
  * out of this convention plugin.
  *
- * The application's `versionCode` can be set via the `VERSION_CODE` environment variable.
+ * The application's `versionCode` can be set via the `VERSION_CODE` environment variable, and its
+ * `versionName` via `VERSION_NAME` (the fork release uses it, see FORK.md); otherwise the version
+ * Reckon infers from the git tags is used.
  *
  * The `debugExtraResDir` Gradle property adds a resource directory to the `debug` build type only.
  * The E2E workflow uses it to build in the trust anchor of its per-run mTLS CA
@@ -49,7 +51,8 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
                     applicationId = APPLICATION_ID
                     targetSdk = libs.versions.androidSdk.target.get().toInt()
 
-                    versionName = project.version.toString()
+                    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
+                        ?: project.version.toString()
                     versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
 
                     val noStrictMode = project.findProperty("noStrictMode")?.toString()?.ifEmpty { "true" }

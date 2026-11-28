@@ -1,5 +1,10 @@
 # Home Assistant Companion for Android
 
+> **This is an unofficial fork** that adds UnifiedPush notifications (through ntfy) and publishes
+> its own signed arm64 APK of the minimal (FOSS) flavor on the
+> [releases page](https://github.com/lennartschoch/android/releases). It is not affiliated with
+> Home Assistant, Nabu Casa or the Open Home Foundation. See [FORK.md](FORK.md).
+
 [![Build Status](https://github.com/home-assistant/android/actions/workflows/onPush.yml/badge.svg)](https://github.com/home-assistant/android/actions/workflows/onPush.yml)
 [![E2E Status](https://github.com/home-assistant/android/actions/workflows/e2e.yml/badge.svg)](https://github.com/home-assistant/android/actions/workflows/e2e.yml)
 [![Play Store](https://img.shields.io/badge/Play%20Store-Download-blue?logo=google-play)](https://play.google.com/store/apps/details?id=io.homeassistant.companion.android)
