@@ -37,19 +37,29 @@ Foundation.
 
 - A fork release is `<base>-fork.<n>`, for example `2026.11.2-fork.1`, tagged
   `fork-v2026.11.2-fork.1`. `<base>` is the newest upstream release tag (`YYYY.M.P`) reachable from
-  the released commit. Fetch the upstream tags (`git fetch upstream --tags`) and push the release
-  tags, not the ~1,400 `beta-*` ones, so Reckon in CI sees the same history:
-  `git tag | grep -E '^[0-9]{4}\.[0-9]+\.[0-9]+$' | xargs git push origin`.
+  the released commit. `fork_release.py` pushes that base tag along with the fork tag, so Reckon in
+  CI sees the same history. The ~1,400 upstream `beta-*` tags are not pushed.
+- `.fork/state.json` records the upstream release tag and commit that the tree contains.
 - `n` is global: it does not restart at 1 for a new upstream base, so the version code only rises.
 - The version name is the fork version; the minimal flavor appends `-minimal`.
 - The version code is `YY*10^7 + MM*10^5 + patch*10^3 + n`: `2026.11.2-fork.1` gives `261102001`.
-  `n` must stay under 1000 and `patch` under 100.
+  `n` must stay under 1000 and `patch` under 100. `fork_release.py` (in `cut` and again in the
+  workflow) refuses a tag whose version code is not above every earlier fork tag, because Android
+  would reject that APK as a downgrade.
 
 ## Cut a release
 
 ```sh
-python3 .github/scripts/fork_release.py cut --push   # tags HEAD of main and pushes main + the tag
+# After an upstream release: merge it, record it, tag and push. Exit code 2 = merge conflicts.
+python3 .github/scripts/fork_release.py sync --push
+
+# Fork-only fixes on the current upstream base:
+python3 .github/scripts/fork_release.py cut --push
 ```
+
+On conflicts, resolve them, `git add -A`, then
+`python3 .github/scripts/fork_release.py sync --continue --tag <upstream tag> --push`.
+`.agents/skills/fork-sync/SKILL.md` lists what to keep at each merge.
 
 The tag starts `.github/workflows/fork-release.yml`. It builds **only the minimal (FOSS) phone app
 for `arm64-v8a`** (`./gradlew :app:assembleMinimalRelease -Pabis=arm64-v8a`), signs it with the
@@ -87,23 +97,27 @@ The keystore is not in this repository and must not be committed. Keep the folde
 losing it means the next APK has a different signature and every user must uninstall first.
 Repository secrets are write-only, so GitHub cannot give it back.
 
-Verify a downloaded APK against the fork certificate (a new key must change this line too):
+The public certificate is committed as `.fork/homeassistant-fork-android.crt`. Verify a
+downloaded APK against it (a new key must change the file and this line too):
 
 ```sh
 apksigner verify --print-certs home-assistant-fork-*.apk
 # certificate SHA-256 digest: 860f14aa44f70347af222ecbc7eb7fdb898ffcbe208639f5fdfa708a184d7333
 ```
 
-## Sync with upstream
+## Daily sync on the agent machine
 
-```sh
-git fetch upstream --tags
-git merge <newest upstream release tag>    # e.g. 2026.12.0
-./gradlew alldependencies --write-locks    # when the merge touched dependencies
-git tag | grep -E '^[0-9]{4}\.[0-9]+\.[0-9]+$' | xargs git push origin
-git push origin main
-python3 .github/scripts/fork_release.py cut --push
+A Paseo schedule runs an agent with the `fork-sync` skill once a day. The prompt:
+
+```text
+Run the fork-sync skill in /home/agent/workspace/android. Merge the newest upstream Home Assistant
+Android release into fork main, resolve conflicts, run the checks one at a time, cut a fork
+release, and report the release URL. If there is no new upstream release, say so and stop.
 ```
+
+The sync refuses to run on a dirty tree or a branch other than `main`, so it cannot mix with
+other work in the checkout. The machine has limited memory: the skill runs one Gradle step at a
+time with `--max-workers=4` and only checks the phone app.
 
 Upstream workflows stay in the tree; every one that would publish checks
 `github.repository == 'home-assistant/android'`, so in this repository only `fork-release.yml`

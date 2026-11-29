@@ -8,16 +8,23 @@ A fork release is `<base>-fork.<n>`, tagged `fork-v<base>-fork.<n>`:
   derived from it never goes down.
 
 Usage:
+    python3 .github/scripts/fork_release.py sync [--push] [--tag 2026.12.0] [--no-release]
+    python3 .github/scripts/fork_release.py sync --continue --tag 2026.12.0 [--push]
     python3 .github/scripts/fork_release.py cut [--push] [--remote origin] [--branch main]
     python3 .github/scripts/fork_release.py env --tag fork-v2026.11.2-fork.1
+
+`sync` exits 0 when it synced (or upstream was already included) and 2 when the merge has
+conflicts: resolve them, `git add -A`, then run `sync --continue --tag <upstream tag>`.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 TAG_PREFIX = "fork-v"
 UPSTREAM_TAG = re.compile(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})$")
@@ -27,6 +34,9 @@ FORK_VERSION = re.compile(r"^(?P<base>(\d{4})\.(\d{1,2})\.(\d{1,2}))-fork\.(?P<n
 # 2026.11.2-fork.7 gives 261102007; the Android limit of 2_100_000_000 is reached in year 2210.
 MAX_FORK_NUMBER = 999
 MAX_PATCH = 99
+
+EXIT_CONFLICT = 2
+STATE_FILE = Path(".fork/state.json")
 
 
 def git(*args: str) -> str:
@@ -71,6 +81,39 @@ def previous_fork_tag(tag: str) -> str:
         return ""
 
 
+def highest_released_code(excluding: str = "") -> tuple[int, str]:
+    """The highest version code of the existing fork tags, and the tag that has it."""
+    best = (0, "")
+    for tag in git("tag", "--list", f"{TAG_PREFIX}*").splitlines():
+        if tag == excluding:
+            continue
+        if FORK_VERSION.match(tag.removeprefix(TAG_PREFIX)):
+            best = max(best, (version_code(tag.removeprefix(TAG_PREFIX)), tag))
+    return best
+
+
+def check_version_order(version: str, tag: str) -> None:
+    """Fails when an earlier fork tag already has this or a higher version code.
+
+    Android refuses an update whose version code is not higher than the installed one.
+    """
+    code = version_code(version)
+    highest, highest_tag = highest_released_code(excluding=tag)
+    if highest >= code:
+        raise SystemExit(
+            f"{tag} has version code {code}, but {highest_tag} already has {highest}. "
+            "Android would refuse it as a downgrade."
+        )
+
+
+def assert_releasable_tree(branch: str) -> None:
+    current = git("rev-parse", "--abbrev-ref", "HEAD")
+    if current != branch:
+        raise SystemExit(f"Check out {branch} first (currently on {current}).")
+    if git("status", "--porcelain"):
+        raise SystemExit("The worktree has changes. Commit or discard them first; do not stash them away.")
+
+
 def cmd_env(args: argparse.Namespace) -> None:
     tag = args.tag
     if not tag.startswith(TAG_PREFIX):
@@ -79,6 +122,7 @@ def cmd_env(args: argparse.Namespace) -> None:
     m = FORK_VERSION.match(version)
     if not m:
         raise SystemExit(f"{tag} is not {TAG_PREFIX}<YYYY.M.P>-fork.<n>")
+    check_version_order(version, tag)
     entries = {
         "FORK_TAG": tag,
         "FORK_VERSION": version,
@@ -91,22 +135,95 @@ def cmd_env(args: argparse.Namespace) -> None:
         print(f"{key}={value}")
 
 
-def cmd_cut(args: argparse.Namespace) -> None:
-    branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch != args.branch:
-        raise SystemExit(f"Check out {args.branch} before a release (currently on {branch}).")
-    if git("status", "--porcelain"):
-        raise SystemExit("The worktree has changes. Commit or discard them before a release.")
+def cut_release(branch: str, remote: str, push: bool) -> str:
     base = base_version()
     version = f"{base}-fork.{next_fork_number()}"
     tag = f"{TAG_PREFIX}{version}"
+    check_version_order(version, tag)
     code = version_code(version)
     git("tag", "-a", tag, "-m", f"Home Assistant fork {version} (upstream {base})")
     print(f"{tag}\n  version {version}\n  version code {code}")
-    if args.push:
-        subprocess.run(["git", "push", args.remote, args.branch, tag], check=True)
+    if push:
+        # The base release tag goes along, so Reckon in CI sees the same history as here.
+        subprocess.run(["git", "push", remote, branch, base, tag], check=True)
+        print(f"Pushed {branch} and {tag} to {remote}.")
     else:
-        print(f"\nPush it with:\n  git push {args.remote} {args.branch} {tag}")
+        print(f"\nPush it with:\n  git push {remote} {branch} {base} {tag}")
+    return tag
+
+
+def cmd_cut(args: argparse.Namespace) -> None:
+    assert_releasable_tree(args.branch)
+    cut_release(args.branch, args.remote, args.push)
+
+
+def newest_upstream_tag(upstream: str) -> str:
+    subprocess.run(["git", "fetch", "--quiet", upstream, "--tags", "--force"], check=True)
+    versions = [
+        (tuple(int(p) for p in m.groups()), t)
+        for t in git("tag", "--list").splitlines()
+        if (m := UPSTREAM_TAG.match(t))
+    ]
+    if not versions:
+        raise SystemExit(f"{upstream} has no release tags (YYYY.M.P).")
+    return max(versions)[1]
+
+
+def is_ancestor(rev: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", rev, "HEAD"]).returncode == 0
+
+
+def write_state(tag: str) -> None:
+    STATE_FILE.parent.mkdir(exist_ok=True)
+    state = {"upstreamTag": tag, "upstreamCommit": git("rev-list", "-n", "1", tag)}
+    STATE_FILE.write_text(json.dumps(state, indent=2) + "\n")
+    git("add", str(STATE_FILE))
+    git("commit", "--quiet", "-m", f"chore(fork): record upstream {tag}")
+
+
+def finish_sync(args: argparse.Namespace, tag: str) -> None:
+    write_state(tag)
+    if args.no_release:
+        if args.push:
+            subprocess.run(["git", "push", args.remote, args.branch, tag], check=True)
+        print(f"Merged upstream {tag} without a release.")
+        return
+    cut_release(args.branch, args.remote, args.push)
+
+
+def cmd_sync(args: argparse.Namespace) -> None:
+    if args.continue_:
+        if not args.tag:
+            raise SystemExit("--continue needs --tag <upstream tag>.")
+        if git("diff", "--name-only", "--diff-filter=U"):
+            print("Conflicts remain. Resolve them and `git add -A` first.", file=sys.stderr)
+            sys.exit(EXIT_CONFLICT)
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
+                          capture_output=True).returncode == 0:
+            git("commit", "--quiet", "--no-edit")
+        if not is_ancestor(args.tag):
+            raise SystemExit(f"{args.tag} is not merged into {args.branch}.")
+        assert_releasable_tree(args.branch)
+        finish_sync(args, args.tag)
+        return
+
+    assert_releasable_tree(args.branch)
+    tag = args.tag or newest_upstream_tag(args.upstream)
+    if is_ancestor(tag):
+        print(f"Upstream {tag} is already part of {args.branch}; nothing to do.")
+        return
+    merge = subprocess.run(["git", "merge", "--no-ff", "--no-edit", "-m", f"Merge upstream {tag}", tag])
+    if merge.returncode != 0:
+        push = " --push" if args.push else ""
+        print(
+            f"\nThe merge of {tag} has conflicts.\n"
+            "1. Resolve them (see .agents/skills/fork-sync/SKILL.md).\n"
+            "2. git add -A\n"
+            f"3. python3 .github/scripts/fork_release.py sync --continue --tag {tag}{push}",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_CONFLICT)
+    finish_sync(args, tag)
 
 
 def main() -> None:
@@ -117,6 +234,15 @@ def main() -> None:
     cut.add_argument("--remote", default="origin")
     cut.add_argument("--branch", default="main")
     cut.set_defaults(func=cmd_cut)
+    sync = sub.add_parser("sync", help="Merge the newest upstream release and tag a fork release")
+    sync.add_argument("--push", action="store_true")
+    sync.add_argument("--tag", default="", help="Upstream release tag; the newest one by default")
+    sync.add_argument("--continue", dest="continue_", action="store_true")
+    sync.add_argument("--no-release", action="store_true", help="Merge without tagging a release")
+    sync.add_argument("--upstream", default="upstream")
+    sync.add_argument("--remote", default="origin")
+    sync.add_argument("--branch", default="main")
+    sync.set_defaults(func=cmd_sync)
     env = sub.add_parser("env", help="Print the release environment of a fork tag")
     env.add_argument("--tag", required=True)
     env.set_defaults(func=cmd_env)
