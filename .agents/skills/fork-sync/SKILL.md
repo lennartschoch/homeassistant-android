@@ -11,7 +11,7 @@ design, the secrets, and the files that need care at each merge.
 
 ## Run the sync
 
-From the fork checkout (normally `/home/agent/workspace/android`):
+From the fork checkout (normally `/home/agent/workspace/homeassistant-android`):
 
 ```bash
 python3 .github/scripts/fork_release.py sync --push
