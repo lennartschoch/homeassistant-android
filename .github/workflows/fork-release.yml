@@ -104,8 +104,8 @@ jobs:
           export VERSION_CODE="$FORK_VERSION_CODE" VERSION_NAME="$FORK_VERSION"
           ./gradlew :app:assembleMinimalRelease -Pabis="$ABI"
 
-      # A release that carries another ABI or the debug signature installs but is not what this
-      # workflow promises, so the artifact is checked rather than trusted.
+      # A release that carries another ABI, another signature or Google code installs but is not
+      # what this workflow promises, so the artifact is checked rather than trusted.
       - name: Check the APK
         shell: bash
         run: |
@@ -119,14 +119,16 @@ jobs:
           fi
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt"
-          if grep -q "CN=Android Debug" "$RUNNER_TEMP/certs.txt"; then
-            echo "::error::$apk is signed with a debug key"
+          # The committed public certificate is the fork key; any other signature cannot update an
+          # installed fork APK.
+          expected=$(openssl x509 -in .fork/homeassistant-fork-android.crt -noout -fingerprint -sha256 \
+            | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f')
+          if ! grep -q "certificate SHA-256 digest: $expected" "$RUNNER_TEMP/certs.txt"; then
+            echo "::error::$apk is not signed with .fork/homeassistant-fork-android.crt"
             exit 1
           fi
-          if ! unzip -Z1 "$apk" | grep -q '^classes.*\.dex$'; then
-            echo "::error::$apk has no code"
-            exit 1
-          fi
+          # No Firebase, Play services, ML Kit, datatransport or Sentry, and UnifiedPush present.
+          python3 -B .github/scripts/verify_apk_no_google.py "$apk"
 
       - name: Create the release and publish the APK
         shell: bash

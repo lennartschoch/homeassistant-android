@@ -46,7 +46,11 @@ Never force-push `main`. Never cut a second release for one upstream tag.
    - `WebsocketManager.kt` uses the shared `flattenNotificationData()`. If upstream changes its
      own flattening, move the change into `NotificationDataFlattening.kt`; do not restore a copy.
    - `VERSION_NAME` in `AndroidApplicationConventionPlugin.kt`.
+   - `app/src/minimal/AndroidManifest.xml` (`FORK(de-google)`): the WebView metrics opt-out and
+     the removal of the Play-services entries. If upstream adds a Google service, analytics or
+     crash reporting to `main` or `minimal`, keep it out of the minimal flavor.
    - `FORK.md`, the fork note in `README.md`, `.fork/`, `.github/scripts/fork_release.py`,
+     `.github/scripts/verify_apk_no_google.py`,
      `.github/workflows/fork-release.yml`, and this skill.
    - Changelog: upstream rewrites `ChangelogContent.kt` and `strings_changelog.xml` every
      release. Take upstream's version and add the `changelog_entry_cloud_push` entry back.
@@ -63,6 +67,12 @@ Never force-push `main`. Never cut a second release for one upstream tag.
    ./gradlew :common:testDebugUnitTest --max-workers=4 && ./gradlew --stop      # when common/ changed
    ./gradlew :app:testMinimalDebugUnitTest --max-workers=4 && ./gradlew --stop  # when app/ changed
    ./gradlew detektMain --max-workers=4 && ./gradlew --stop
+   ```
+   When a merge changed dependencies, build the release APK once and check it for Google and
+   telemetry code (the release workflow runs the same check):
+   ```bash
+   ./gradlew :app:assembleMinimalRelease -Pabis=arm64-v8a --max-workers=4 && ./gradlew --stop
+   python3 .github/scripts/verify_apk_no_google.py app/build/outputs/apk/minimal/release/app-minimal-release.apk
    ```
    Never start a second Gradle build while one is running. If a step is killed, check
    `pgrep -af GradleDaemon` and stop leftovers before you retry.

@@ -16,9 +16,20 @@ Foundation.
   [#6621](https://github.com/home-assistant/android/pull/6621) and
   [#7555](https://github.com/home-assistant/android/pull/7555) and the follow-up branch of
   `coxtor/android` (`unifiedpush-testing`); the commits credit their authors.
+- **Minimal flavor only, no Google, no telemetry.** See [below](#no-google-no-telemetry).
 - `VERSION_NAME` overrides the version name in `AndroidApplicationConventionPlugin`, as
   `VERSION_CODE` already overrides the version code.
 - `.github/workflows/fork-release.yml` and `.github/scripts/fork_release.py` build the releases.
+
+### Phone setup with ntfy
+
+1. Install ntfy (F-Droid) and **open it once**. A freshly installed or force-stopped app does not
+   receive broadcasts until it has been launched, so the registration would wait forever.
+2. In ntfy, set *Settings → Default server* to your ntfy server (or keep `https://ntfy.sh`).
+3. In Home Assistant: *Settings → Companion app → Notifications → Cloud push*, pick **ntfy**. The
+   status turns to *Registered with the distributor*, and the device's `mobile_app` registration
+   gets the ntfy endpoint as `push_url`.
+4. Per server, set *Persistent connection* to *Never* (or *Screen on*).
 
 ### Limits of UnifiedPush here
 
@@ -32,6 +43,28 @@ Foundation.
   ntfy deliver in the background without the persistent notification.
 - ntfy limits the size of a message (4 KB by default). A notification larger than that may not
   arrive.
+
+## No Google, no telemetry
+
+The fork releases only the **minimal** flavor, for `arm64-v8a`. It has no Firebase, Google Play
+services, ML Kit, datatransport or Sentry code; the full flavor's Sentry crash reports and FCM
+push are not built at all.
+
+What that costs, because upstream builds it on Google Play services: phone **location tracking**
+(background location, zones, high-accuracy mode), the activity and Android Auto sensors, Matter
+commissioning, Thread credentials and Wear OS setup. Everything else (dashboards, the other
+sensors, notification commands, widgets, tiles, Assist, NFC) is the same as upstream.
+
+- `app/src/minimal/AndroidManifest.xml` (`FORK(de-google)`) opts the WebView out of Google usage
+  metrics (`android.webkit.WebView.MetricsOptOut`) and removes the dead Play-services entries (the
+  Wearable listener and the Play-services activity-recognition permission). Safe Browsing stays
+  on deliberately: it only sends a hash prefix on a local match and warns before a known phishing
+  or malware page.
+- `.github/scripts/verify_apk_no_google.py` fails the release when the APK contains any of those
+  libraries, or lacks the UnifiedPush service. A dependency bump can bring Google code back
+  transitively, so the artifact is checked rather than trusted:
+  `python3 .github/scripts/verify_apk_no_google.py app/build/outputs/apk/minimal/release/app-minimal-release.apk`.
+- The public IP sensor (off by default) still calls `ipify.org` when you enable it, as upstream.
 
 ## Versions and tags
 
@@ -63,7 +96,8 @@ On conflicts, resolve them, `git add -A`, then
 
 The tag starts `.github/workflows/fork-release.yml`. It builds **only the minimal (FOSS) phone app
 for `arm64-v8a`** (`./gradlew :app:assembleMinimalRelease -Pabis=arm64-v8a`), signs it with the
-fork key, checks that the APK holds no other ABI and no debug signature, and attaches
+fork key, checks that the APK holds no other ABI, is signed with `.fork/homeassistant-fork-android.crt`
+and carries no Google or telemetry code, and attaches
 `home-assistant-fork-<version>-minimal-arm64-v8a.apk` and its SHA-256 to a GitHub release. The
 release is a draft until the APK is attached.
 
@@ -105,20 +139,19 @@ apksigner verify --print-certs home-assistant-fork-*.apk
 # certificate SHA-256 digest: 860f14aa44f70347af222ecbc7eb7fdb898ffcbe208639f5fdfa708a184d7333
 ```
 
-## Daily sync on the agent machine
+## Scheduled sync
 
-A Paseo schedule runs an agent with the `fork-sync` skill once a day. The prompt:
+The scheduled sync job (it does not live in this repository) runs an agent with the `fork-sync`
+skill (`.agents/skills/fork-sync/SKILL.md`). The sync refuses to run on a dirty tree or a branch
+other than `main`, so it cannot mix with other work in the checkout. The machine has limited
+memory: the skill runs one Gradle step at a time with `--max-workers=4` and only checks the phone
+app.
 
-```text
-Run the fork-sync skill in /home/agent/workspace/android. Merge the newest upstream Home Assistant
-Android release into fork main, resolve conflicts, run the checks one at a time, cut a fork
-release, and report the release URL. If there is no new upstream release, say so and stop.
-```
+## CI
 
-The sync refuses to run on a dirty tree or a branch other than `main`, so it cannot mix with
-other work in the checkout. The machine has limited memory: the skill runs one Gradle step at a
-time with `--max-workers=4` and only checks the phone app.
-
-Upstream workflows stay in the tree; every one that would publish checks
-`github.repository == 'home-assistant/android'`, so in this repository only `fork-release.yml`
-runs on a tag.
+`fork-release.yml` is the only workflow that runs here: no PR checks, no lint, no tests, no other
+flavor or ABI. Every upstream workflow is disabled in **Actions** (`gh workflow disable`), because
+they need upstream's credentials and build what the fork does not ship. GitHub has no
+per-workflow switch in git, so a workflow that an upstream merge adds starts enabled:
+`fork_release.py` disables every active workflow except `fork-release.yml` after each push, always
+on the fork repository taken from the `origin` remote (it refuses `home-assistant/android`).

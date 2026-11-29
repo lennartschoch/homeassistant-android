@@ -36,6 +36,8 @@ MAX_FORK_NUMBER = 999
 MAX_PATCH = 99
 
 EXIT_CONFLICT = 2
+# The only workflow the fork runs. Every upstream workflow is disabled in the repository settings.
+FORK_WORKFLOW = ".github/workflows/fork-release.yml"
 STATE_FILE = Path(".fork/state.json")
 
 
@@ -147,9 +149,52 @@ def cut_release(branch: str, remote: str, push: bool) -> str:
         # The base release tag goes along, so Reckon in CI sees the same history as here.
         subprocess.run(["git", "push", remote, branch, base, tag], check=True)
         print(f"Pushed {branch} and {tag} to {remote}.")
+        disable_upstream_workflows(remote)
     else:
         print(f"\nPush it with:\n  git push {remote} {branch} {base} {tag}")
     return tag
+
+
+UPSTREAM_REPOSITORY = "home-assistant/android"
+
+
+def fork_repository(remote: str) -> str:
+    """`owner/name` of the fork, from the URL of `remote`. Never the upstream repository."""
+    url = git("config", "--get", f"remote.{remote}.url")
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        raise SystemExit(f"{remote} ({url}) is not a GitHub repository.")
+    repository = m.group(1)
+    if repository.lower() == UPSTREAM_REPOSITORY:
+        raise SystemExit(f"{remote} points at {UPSTREAM_REPOSITORY}, not at the fork.")
+    return repository
+
+
+def disable_upstream_workflows(remote: str) -> None:
+    """Disables every workflow file of the fork repository except FORK_WORKFLOW.
+
+    GitHub has no per-workflow switch in git, so a workflow that an upstream merge adds starts
+    enabled. It only appears once the branch is pushed, so this runs after the push. The
+    repository is always passed explicitly: without it, `gh` may resolve the upstream remote.
+    """
+    repository = fork_repository(remote)
+    try:
+        listing = subprocess.run(
+            ["gh", "workflow", "list", "--all", "--json", "path,state", "-R", repository],
+            check=True, capture_output=True, text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"warning: could not list the workflows of {repository} ({e}); disable new ones by hand",
+              file=sys.stderr)
+        return
+    for workflow in json.loads(listing):
+        path = workflow["path"]
+        # `dynamic/...` entries are GitHub features (Dependabot, CodeQL, Copilot), not files.
+        if not path.startswith(".github/workflows/") or path == FORK_WORKFLOW:
+            continue
+        if workflow["state"] == "active":
+            subprocess.run(["gh", "workflow", "disable", path, "-R", repository], check=False)
+            print(f"Disabled the upstream workflow {path} in {repository}.")
 
 
 def cmd_cut(args: argparse.Namespace) -> None:
@@ -186,6 +231,7 @@ def finish_sync(args: argparse.Namespace, tag: str) -> None:
     if args.no_release:
         if args.push:
             subprocess.run(["git", "push", args.remote, args.branch, tag], check=True)
+            disable_upstream_workflows(args.remote)
         print(f"Merged upstream {tag} without a release.")
         return
     cut_release(args.branch, args.remote, args.push)

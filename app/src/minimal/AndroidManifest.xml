@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FORK(de-google): the fork ships only this flavor, with no Google service and no telemetry. See FORK.md. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Only Play services' activity recognition reads this; the minimal flavor has none. -->
+    <uses-permission
+        android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION"
+        tools:node="remove" />
+
+    <application>
+        <!-- Play services' Wearable API binds this listener; the minimal class is an empty stub. -->
+        <service
+            android:name=".onboarding.WearOnboardingListener"
+            tools:node="remove" />
+
+        <!-- The WebView would otherwise send usage metrics to Google when the user agreed to that
+             system-wide. Safe Browsing stays on: it only sends hash prefixes on a local match, and
+             it warns before a known phishing or malware page opens inside the app. -->
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+    </application>
+
+</manifest>
