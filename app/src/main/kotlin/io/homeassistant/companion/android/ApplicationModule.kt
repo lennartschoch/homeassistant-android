@@ -22,7 +22,6 @@ import io.homeassistant.companion.android.websocket.WebsocketManager
 import java.util.UUID
 import javax.inject.Singleton
 import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -50,7 +49,6 @@ object ApplicationModule {
         return true
     }
 
-    @OptIn(ExperimentalTime::class)
     @Provides
     @Singleton
     fun providesClock(): Clock = Clock.System
