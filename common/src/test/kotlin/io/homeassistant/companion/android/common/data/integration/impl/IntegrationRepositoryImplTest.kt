@@ -235,7 +235,7 @@ class IntegrationRepositoryImplTest {
     private fun stubReregistration() {
         coEvery { serverManager.authenticationRepository(any()) } returns mockk(relaxed = true)
         coEvery { serverManager.webSocketRepository(any()) } returns mockk(relaxed = true)
-        coEvery { serverManager.updateServer(any()) } returns Unit
+        coEvery { serverManager.updateServer(any(), any()) } returns Unit
         coEvery { localStorage.putString(any(), any()) } returns Unit
         coEvery { localStorage.remove(any()) } returns Unit
         coEvery { integrationService.registerDevice(any(), any(), any()) } returns mockk(relaxed = true)
@@ -256,7 +256,7 @@ class IntegrationRepositoryImplTest {
             coEvery { integrationService.callWebhook(any(), any()) } returns Response.success(body)
 
             coEvery { localStorage.getString(any()) } returns null
-            coEvery { serverManager.updateServer(any()) } returns Unit
+            coEvery { serverManager.updateServer(any(), any()) } returns Unit
 
             val registration = DeviceRegistration(deviceName = "New device name")
             repository.updateRegistration(
@@ -264,7 +264,7 @@ class IntegrationRepositoryImplTest {
                 allowReregistration = true,
             )
 
-            coVerify { serverManager.updateServer(any()) }
+            coVerify { serverManager.updateServer(any(), any()) }
             coVerify(exactly = 0) { integrationService.registerDevice(any(), any(), any()) }
         }
 
@@ -291,7 +291,7 @@ class IntegrationRepositoryImplTest {
             coEvery { integrationService.callWebhook(any(), any()) } returns Response.success(body)
 
             coEvery { localStorage.getString(any()) } returns null
-            coEvery { serverManager.updateServer(any()) } returns Unit
+            coEvery { serverManager.updateServer(any(), any()) } returns Unit
 
             // spy to be able to mock registerDevice - we only care that it is called
             // but don't test registerDevice internals in this test
@@ -309,7 +309,7 @@ class IntegrationRepositoryImplTest {
                 assertEquals("Device registration broken and reregistration not allowed.", e.message)
             }
 
-            coVerify(exactly = 0) { serverManager.updateServer(any()) }
+            coVerify(exactly = 0) { serverManager.updateServer(any(), any()) }
             coVerify(exactly = 0) { spyRepository.registerDevice(any()) }
         }
 
@@ -346,7 +346,7 @@ class IntegrationRepositoryImplTest {
             coEvery {
                 integrationService.callWebhook(any(), capture(requestSlot))
             } returns Response.success("content".toResponseBody())
-            coEvery { serverManager.updateServer(any()) } returns Unit
+            coEvery { serverManager.updateServer(any(), any()) } returns Unit
             coEvery { localStorage.putString(any(), any()) } returns Unit
             coEvery { localStorage.remove(any()) } returns Unit
             coEvery { localStorage.putStrings(capture(persistedCloudPush)) } returns Unit
@@ -598,7 +598,7 @@ class IntegrationRepositoryImplTest {
         fun setUpSecondServer() {
             coEvery { serverManager.getServer(otherServerId) } returns server
             coEvery { serverManager.connectionStateProvider(otherServerId) } returns connectionStateProvider
-            coEvery { serverManager.updateServer(any()) } returns Unit
+            coEvery { serverManager.updateServer(any(), any()) } returns Unit
             otherRepository = IntegrationRepositoryImpl(
                 integrationService,
                 serverManager,
@@ -766,7 +766,7 @@ class IntegrationRepositoryImplTest {
             coEvery { connectionStateProvider.getApiUrls() } returns listOf(cloudhookUrl, externalUrl)
             coEvery { localStorage.getString(any()) } returns null
             coEvery { localStorage.putStrings(any()) } returns Unit
-            coEvery { serverManager.updateServer(any()) } returns Unit
+            coEvery { serverManager.updateServer(any(), any()) } returns Unit
             coEvery { integrationService.callWebhook(cloudhookUrl, any()) } returns
                 Response.error(404, "".toResponseBody())
         }
@@ -780,7 +780,7 @@ class IntegrationRepositoryImplTest {
                 allowReregistration = true,
             )
 
-            coVerify { serverManager.updateServer(any()) }
+            coVerify { serverManager.updateServer(any(), any()) }
             coVerify(exactly = 0) { integrationService.registerDevice(any(), any(), any()) }
         }
 
@@ -831,7 +831,7 @@ class IntegrationRepositoryImplTest {
             }
 
             coVerify(exactly = 0) { spyRepository.registerDevice(any()) }
-            coVerify(exactly = 0) { serverManager.updateServer(any()) }
+            coVerify(exactly = 0) { serverManager.updateServer(any(), any()) }
         }
 
         @Test

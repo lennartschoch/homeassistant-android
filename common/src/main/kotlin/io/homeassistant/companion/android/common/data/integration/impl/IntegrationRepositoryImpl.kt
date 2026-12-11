@@ -240,17 +240,15 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
             )
         try {
             persistDeviceRegistration(deviceRegistration, resolvedCloudPush)
-            serverManager.updateServer(
-                server().copy(
-                    connection = server().connection.copy(
-                        webhookId = response.webhookId,
-                        cloudhookUrl = response.cloudhookUrl,
-                        cloudUrl = response.remoteUiUrl,
-                        useCloud = response.remoteUiUrl != null,
-                        secret = response.secret,
-                    ),
-                ),
-            )
+            serverManager.updateServer(serverId) {
+                connection {
+                    webhookId = response.webhookId
+                    cloudhookUrl = response.cloudhookUrl
+                    cloudUrl = response.remoteUiUrl
+                    useCloud = response.remoteUiUrl != null
+                    secret = response.secret
+                }
+            }
             getConfig() // To get version, name, etc stored
             webSocketRepository().getCurrentUser() // To get user info stored
         } catch (e: Exception) {
@@ -362,7 +360,7 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
             localStorage.putString(PREF_APP_VERSION, deviceRegistration.appVersion.toString())
         }
         if (deviceRegistration.deviceName != null) {
-            serverManager.updateServer(server().copy(deviceName = deviceRegistration.deviceName))
+            serverManager.updateServer(serverId) { deviceName = deviceRegistration.deviceName }
         }
         val pushToken = resolvedCloudPush.pushToken?.value?.takeIf { it.isNotBlank() }
         val endpointUrl = (resolvedCloudPush.transport as? CloudPushTransport.Endpoint)
@@ -561,17 +559,15 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
      * name and core version.
      */
     private suspend fun updateServerWithConfig(config: GetConfigResponse) {
-        serverManager.updateServer(
-            server().copy(
-                _name = config.locationName,
-                _version = config.version,
-                deviceRegistryId = config.hassDeviceId ?: server().deviceRegistryId,
-                connection = server().connection.copy(
-                    cloudUrl = config.remoteUiUrl,
-                    cloudhookUrl = config.cloudhookUrl,
-                ),
-            ),
-        )
+        serverManager.updateServer(serverId) {
+            name = config.locationName
+            version = config.version
+            config.hassDeviceId?.let { deviceRegistryId = it }
+            connection {
+                cloudUrl = config.remoteUiUrl
+                cloudhookUrl = config.cloudhookUrl
+            }
+        }
     }
 
     override suspend fun getServices(): List<Action>? {
